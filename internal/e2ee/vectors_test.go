@@ -54,6 +54,7 @@ type Vectors struct {
 	Inputs     map[string]any   `json:"inputs"`
 	Derived    map[string]any   `json:"derived"`
 	Session    map[string]any   `json:"session"`
+	Record     map[string]any   `json:"practiceRecord"`
 	Wraps      []map[string]any `json:"wraps"`
 	Statements []map[string]any `json:"statements"`
 	Invite     map[string]any   `json:"invite"`
@@ -128,6 +129,26 @@ func build(t *testing.T) Vectors {
 	}
 	v.Session["tombstoneJson"] = string(tombstoneJSON)
 	v.Session["tombstoneSealed"] = hexBytes(tombstone)
+
+	// A practice record (docs/crypto.md): its id from the identity seed, its json
+	// encrypted as a session is, under that id.
+	recordID := PracticeRecordID(identitySeed, user, "refuge")
+	recordJSON := []byte(`{"archived":false,"kind":"practice","openingCount":80000,"order":1,"practice":"refuge",` +
+		`"seed":{"days":44,"lastDay":"2026-10-04","longest":61,"tz":"Europe/Warsaw"},"settingsAt":0,"streakOnly":false,` +
+		`"target":111111,"updatedAt":1791180000000}`)
+	recordSealed, err := SealSession(sealKey, recordID, user, 1, recordJSON, fixed("record nonce", 12))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.Record = map[string]any{
+		"practice":  "refuge",
+		"recordKey": hexBytes(Derive(identitySeed, user[:], LabelRecord)),
+		"id":        uuidHex(recordID),
+		"idText":    uuidText(recordID),
+		"json":      string(recordJSON),
+		"aad":       hexBytes(SessionAAD(recordID, user, 1)),
+		"sealed":    hexBytes(recordSealed),
+	}
 
 	for _, w := range []struct {
 		name   string
@@ -419,5 +440,20 @@ func TestPadding(t *testing.T) {
 	}
 	if _, err := Unpad(make([]byte, 256)); err != ErrPadding {
 		t.Fatal("all-zero padding must fail")
+	}
+}
+
+// A practice record's id must pass the server's UUIDv7 check, for any practice id.
+func TestPracticeRecordIDIsV7(t *testing.T) {
+	seed := fixed("identity seed", 32)
+	user := uuidOf("user")
+	for _, p := range []string{"refuge", "dorje-sempa", "16th-karmapa", "custom-0198f0", ""} {
+		id := PracticeRecordID(seed, user, p)
+		if id[6]>>4 != 7 || id[8]&0xc0 != 0x80 {
+			t.Errorf("%q: %x is not a UUIDv7 in form", p, id)
+		}
+		if id == PracticeRecordID(seed, uuidOf("other user"), p) {
+			t.Errorf("%q: the id does not depend on the user", p)
+		}
 	}
 }

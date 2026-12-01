@@ -11,7 +11,7 @@ The glowie curve is NIST P-256 (secp256r1), nicknamed here for its parameters, w
 | Name | Size | Made by | Notes |
 | --- | --- | --- | --- |
 | Practice key `P` | 32 bytes, random | first device | Never used directly |
-| `seal_key` | 32 | `HKDF(ikm = P, salt = uuid(user), info = "duongondro/v1/seal")` | Seals sessions and the private settings blob |
+| `seal_key` | 32 | `HKDF(ikm = P, salt = uuid(user), info = "duongondro/v1/seal")` | Encrypts sessions and practice records |
 | Identity key | Ed25519, 32-byte seed | first device | Signs statements and wraps |
 | Device key | glowie curve | each device, hardware where possible | Receives wraps |
 | Share key `S` | 32, random | sharer | Seals progress summaries for one friend |
@@ -46,6 +46,45 @@ sealed    = nonce(12) ‖ ChaCha20-Poly1305(seal_key, nonce, padded, aad)   (cip
 | `correction` | boolean, optional | True when the person corrected the practice's count (design decision 34): `count` goes into the practice's total and rounds, never into a day's total, malas or the streak. `start` is when it was saved. Readers before 0.5 skip a negative count and take a positive one for a sitting, so every phone on the account should run 0.5 |
 
 Readers ignore unknown fields (`minutes` and `note` are reserved for later versions). A deletion is sealed like any other write, as a tombstone whose json carries `deletedAt` and `updatedAt` and may omit the rest, so only a holder of the practice key can delete a session. Padding hides the length of notes and names from the server; unpadding strips trailing zero bytes and then exactly one `0x80`, and fails if that byte is missing. The AAD binds a blob to one session id, one user and one key version, so the server cannot move or replay it under another identity.
+
+## Practice record
+
+A practice's own settings travel in the same practice logs as sessions, encrypted exactly as a session is (`seal_key`, padding, AAD over the log id), so the server cannot tell the two apart. One record per practice, under an id every phone of the account computes alike:
+
+```
+record_key = HKDF(ikm = identity seed, salt = uuid(user), info = "duongondro/v1/practice-record")
+h          = HMAC(record_key, utf8(practice))
+id         = h[0..16) with h[6] = 0x70 | (h[6] & 0x0f) and h[8] = 0x80 | (h[8] & 0x3f)    (a UUIDv7 in form)
+```
+
+The identity seed, not `P`, so the id survives a key rotation; keyed, so the server cannot test which catalogue practices an account tracks. The id's time bits are not a time.
+
+`json` is one UTF-8 JSON object with keys in sorted order:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `kind` | string | `"practice"`. A session has no `kind` |
+| `practice` | string | Catalogue id or a custom practice's id |
+| `practiceName` | string, optional | A custom practice's name |
+| `target` | integer, optional | Count per round; absent for an open-ended practice |
+| `malaSize` | integer, optional | The practice's own mala size; absent for the global default |
+| `streakOnly` | boolean | Tracked by streak alone |
+| `archived` | boolean | Hidden from Today |
+| `order` | integer | Position among the practices |
+| `settingsAt` | integer | When a person last changed any of the six fields above, Unix milliseconds; 0 when the record was made from a phone's state from before practice records (version 0.6) |
+| `openingCount` | integer | The count brought in at onboarding, across all rounds; 0 for none |
+| `seed` | object, optional | The streak brought in at onboarding: `days`, `lastDay` (`YYYY-MM-DD`), `tz`, and optionally `longest` |
+| `updatedAt` | integer | Last change, as for a session: it must equal the outer `updatedAt` |
+
+Readers before 0.6 find no `count` in it and refuse it as a session, which moves the sync cursor past it and changes nothing.
+
+**Merging.** A phone keeps, for each practice, the record it last sent or applied, and merges a record it receives into its own state field by field. The result does not depend on order, so every phone ends with the same state:
+
+- The settings fields (`practiceName`, `target`, `malaSize`, `streakOnly`, `archived`, `order`) come together from the side with the higher `(settingsAt, onboarding, canonical)`, compared in that order, where `onboarding` is 1 when that side has an `openingCount` above 0 or a `seed`, and `canonical` is that side's settings fields written as the JSON above (keys sorted, absent fields left out), compared as bytes. A change made by hand always wins over state carried over from before 0.6, and between two carried-over states, the phone that went through onboarding with counts wins.
+- `openingCount`: the higher of the two. It is set only at onboarding; later changes to a count are corrections, which are sessions.
+- `seed`: the one with the later `lastDay`, then the higher `days`, then the higher `longest`; a seed always wins over none.
+
+When the merge differs from the record received, the phone sends its merged record with an `updatedAt` after the received one, so the server holds the merge. A deletion is reserved (`deletedAt`, as for a session); no version deletes a practice record yet.
 
 ## Wraps
 

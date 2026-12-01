@@ -33,6 +33,7 @@ const (
 	LabelPRF         = "duongondro/v1/prf" // the PRF input (eval.first), fixed by the phones
 	LabelPRFWrap     = "duongondro/v1/prf-wrap"
 	LabelPRFSig      = "duongondro/v1/prf-sig"
+	LabelRecord      = "duongondro/v1/practice-record"
 	statementPrefix  = "duongondro/v1/"
 	keySize          = 32
 	padBlock         = 256
@@ -82,6 +83,19 @@ func SessionAAD(session, user UUID, keyVersion uint32) []byte {
 	aad = append(aad, session[:]...)
 	aad = append(aad, user[:]...)
 	return binary.BigEndian.AppendUint32(aad, keyVersion)
+}
+
+// PracticeRecordID is the log id of a practice's record (docs/crypto.md, Practice
+// record): an HMAC of the practice id under a key from the identity seed, shaped as
+// a UUIDv7 so the server takes it like any log id.
+func PracticeRecordID(identitySeed []byte, user UUID, practice string) UUID {
+	h := hmac.New(sha256.New, Derive(identitySeed, user[:], LabelRecord))
+	h.Write([]byte(practice))
+	var id UUID
+	copy(id[:], h.Sum(nil))
+	id[6] = 0x70 | id[6]&0x0f
+	id[8] = 0x80 | id[8]&0x3f
+	return id
 }
 
 // Pad appends 0x80 and zero bytes up to the next multiple of 256.
